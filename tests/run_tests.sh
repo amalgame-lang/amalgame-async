@@ -121,7 +121,7 @@ run_test() {
     gcc -O2 -w \
         -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" \
         "$out_base.c" \
-        -lgc -lm -lcurl -ldl -lpthread \
+        -lgc -lm -ldl -lpthread \
         -o "$out_base" 2>"$BUILD_DIR/link.log"
     if [ ! -x "$out_base" ]; then
         echo -e "${RED}FAIL${NC} (gcc link)"
@@ -212,7 +212,7 @@ int main(void) {
 CEOF
     gcc -O2 -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" -c "$BUILD_DIR/_xtu_lib.c" -o "$BUILD_DIR/_xtu_lib.o" 2>"$BUILD_DIR/_xtu.log"
     gcc -O2 -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" -c "$BUILD_DIR/_xtu_app.c" -o "$BUILD_DIR/_xtu_app.o" 2>>"$BUILD_DIR/_xtu.log"
-    gcc -O2 "$BUILD_DIR/_xtu_app.o" "$BUILD_DIR/_xtu_lib.o" -lgc -lm -lcurl -ldl -lpthread \
+    gcc -O2 "$BUILD_DIR/_xtu_app.o" "$BUILD_DIR/_xtu_lib.o" -lgc -lm -ldl -lpthread \
         -o "$BUILD_DIR/_xtu" 2>>"$BUILD_DIR/_xtu.log"
     if [ ! -x "$BUILD_DIR/_xtu" ]; then
         echo -e "${RED}FAIL${NC} (build)"

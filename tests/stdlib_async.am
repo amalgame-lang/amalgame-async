@@ -46,7 +46,7 @@ public class Program {
         // ── Round-robin yield ordering ───────────────────────
         // Three fibers writing their id into a shared channel
         // between yields. Order should be 1,2,3,1,2,3,...
-        let orderCh = Async.ChannelNew(32)
+        let orderCh: AmalgameAsyncChannel = Async.ChannelNew(32)
         let stamp = (id: int) => {
             var i: int = 0
             while (i < 3) {
@@ -78,7 +78,7 @@ public class Program {
         }
 
         // ── Sleep ordering: earlier wake_at runs first ───────
-        let sleepCh = Async.ChannelNew(4)
+        let sleepCh: AmalgameAsyncChannel = Async.ChannelNew(4)
         let sleepy = (id: int) => {
             // id 1 sleeps 40ms, id 2 sleeps 20ms, id 3 sleeps 80ms
             if (id == 1) { Async.FiberSleep(40) }
@@ -107,7 +107,7 @@ public class Program {
         // Tiny capacity-1 channel. Producer wants to send 4
         // values; consumer pulls them one at a time with yields
         // in between, exercising the parking + waking path.
-        let smallCh = Async.ChannelNew(1)
+        let smallCh: AmalgameAsyncChannel = Async.ChannelNew(1)
         let prodC = new Counter(0)
         let producer = (_x: int) => {
             var i: int = 0
@@ -163,7 +163,7 @@ public class Program {
         Async.SchedulerRun()
 
         // ── FiberCurrentId behaviour ─────────────────────────
-        let idsCh = Async.ChannelNew(4)
+        let idsCh: AmalgameAsyncChannel = Async.ChannelNew(4)
         let recorder = (_x: int) => {
             Async.ChannelSend(idsCh, Async.FiberCurrentId())
             return 0
@@ -185,7 +185,7 @@ public class Program {
         }
 
         // ── Channel: closed-and-empty Receive returns 0 ──────
-        let drainCh = Async.ChannelNew(2)
+        let drainCh: AmalgameAsyncChannel = Async.ChannelNew(2)
         Async.ChannelSend(drainCh, 7)
         Async.ChannelSend(drainCh, 8)
         Async.ChannelClose(drainCh)
@@ -340,7 +340,7 @@ public class Program {
         // ── Cancel-while-channel-recv: receiver parks on empty
         // channel forever; canceller wakes it. ChannelReceive
         // returns 0 (sentinel) and IsCancelled is true. ──
-        let recvCh = Async.ChannelNew(1)
+        let recvCh: AmalgameAsyncChannel = Async.ChannelNew(1)
         let recvBox = new Counter(0)
         let recvObs = new Counter(0)
         let recvSpawned = new Counter(0)
@@ -393,7 +393,7 @@ public class Program {
         // Fast worker (50 ms) under a 1 s budget → returns true,
         // body actually ran.
         let fastBox = new Counter(0)
-        let fastBody = (_x: int) => {
+        let fastBody: Closure = (_x: int) => {
             Async.FiberSleep(50)
             fastBox.Value = 42
             return 0
@@ -420,7 +420,7 @@ public class Program {
         // worker gets cancelled mid-sleep, completion side-effect
         // never observed by the caller.
         let slowBox = new Counter(0)
-        let slowBody = (_x: int) => {
+        let slowBody: Closure = (_x: int) => {
             Async.FiberSleep(5000)
             slowBox.Value = 99   // shouldn't observe this
             return 0
@@ -448,8 +448,8 @@ public class Program {
         // Selector parks on [a, b] (both empty). A feeder sleeps
         // first (so the selector is parked), then sends on b only.
         // Selector must wake, report index 1, value 77.
-        let selA = Async.ChannelNew(2)
-        let selB = Async.ChannelNew(2)
+        let selA: AmalgameAsyncChannel = Async.ChannelNew(2)
+        let selB: AmalgameAsyncChannel = Async.ChannelNew(2)
         let selAIdx = new Counter(-9)
         let selAVal = new Counter(-9)
         let selector = (_x: int) => {
@@ -478,8 +478,8 @@ public class Program {
         // Two producers each push 3 values (with yields). One
         // consumer selects over both, summing 6 values total. The
         // park / wake / re-scan loop must lose nothing.
-        let selP = Async.ChannelNew(8)
-        let selQ = Async.ChannelNew(8)
+        let selP: AmalgameAsyncChannel = Async.ChannelNew(8)
+        let selQ: AmalgameAsyncChannel = Async.ChannelNew(8)
         let selSum = new Counter(0)
         let selCnt = new Counter(0)
         let drainer = (_x: int) => {
@@ -519,8 +519,8 @@ public class Program {
         // ── C. SelectReceive reports a closed+empty channel ─────
         // openCh is empty+open (never ready); closedCh is closed.
         // Only closedCh qualifies → index 1, sentinel value 0.
-        let openCh = Async.ChannelNew(1)
-        let closedCh = Async.ChannelNew(1)
+        let openCh: AmalgameAsyncChannel = Async.ChannelNew(1)
+        let closedCh: AmalgameAsyncChannel = Async.ChannelNew(1)
         Async.ChannelClose(closedCh)
         let closedIdx = new Counter(-9)
         let closedVal = new Counter(-9)
@@ -541,8 +541,8 @@ public class Program {
         }
 
         // ── D. SelectTryReceive is non-blocking (from main) ─────
-        let tryE1 = Async.ChannelNew(2)
-        let tryE2 = Async.ChannelNew(2)
+        let tryE1: AmalgameAsyncChannel = Async.ChannelNew(2)
+        let tryE2: AmalgameAsyncChannel = Async.ChannelNew(2)
         let chsTry = [tryE1, tryE2]
         let tryNone: int = Async.SelectTryReceive(chsTry)   // both empty → -1
         Async.ChannelSend(tryE2, 55)                        // main, not full → buffers
@@ -557,8 +557,8 @@ public class Program {
         }
 
         // ── E. FiberCancel unparks a Select-parked fiber ────────
-        let cg1 = Async.ChannelNew(1)
-        let cg2 = Async.ChannelNew(1)
+        let cg1: AmalgameAsyncChannel = Async.ChannelNew(1)
+        let cg2: AmalgameAsyncChannel = Async.ChannelNew(1)
         let selCancelled = new Counter(-9)
         let selWorker = (_x: int) => {
             let chs = [cg1, cg2]
@@ -566,7 +566,7 @@ public class Program {
             selCancelled.Value = i                  // -1 after cancel
             return 0
         }
-        let sf = Async.FiberSpawn(selWorker, 0)
+        let sf: AmalgameFiber = Async.FiberSpawn(selWorker, 0)
         let canceller = (_x: int) => {
             Async.FiberSleep(10)
             Async.FiberCancel(sf)
