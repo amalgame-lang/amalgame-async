@@ -63,3 +63,42 @@ jobs:
         run: |
           chmod +x ./tests/run_tests.sh
           ./tests/run_tests.sh "$AMC"
+
+  # macOS (arm64): the fibers run on the package's own context switch
+  # (Apple's libc has no working ucontext on arm64), so test it on a
+  # real Mac with the released amc.
+  test-macos:
+    name: Test on macOS (arm64) against amc ${{ matrix.amc-tag }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        amc-tag: [v0.9.2]
+    env:
+      AMC_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system deps (bdw-gc)
+        run: brew install bdw-gc
+
+      - name: Download amc ${{ matrix.amc-tag }}
+        run: |
+          set -e
+          TAG="${{ matrix.amc-tag }}"
+          VERSION="${TAG#v}"
+          curl -sSL -o amc.tar.gz \
+            "https://github.com/amalgame-lang/Amalgame/releases/download/${TAG}/amc-${VERSION}-macos-arm64.tar.gz"
+          mkdir -p $RUNNER_TEMP/amc-install
+          tar -xzf amc.tar.gz -C $RUNNER_TEMP/amc-install --strip-components=1
+          echo "AMC=$RUNNER_TEMP/amc-install/bin/amc" >> $GITHUB_ENV
+          echo "AMC_RUNTIME=$RUNNER_TEMP/amc-install/share/amalgame/runtime" >> $GITHUB_ENV
+
+      - name: Run end-to-end tests
+        run: |
+          BP="$(brew --prefix)"
+          # The test runner calls the C compiler itself: Homebrew's gc.h.
+          export CPATH="$BP/include:${CPATH:-}" LIBRARY_PATH="$BP/lib:${LIBRARY_PATH:-}"
+          chmod +x ./tests/run_tests.sh
+          ./tests/run_tests.sh "$AMC"
