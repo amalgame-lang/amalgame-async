@@ -37,8 +37,8 @@ you've already got `amc` working.
 | Fedora / RHEL | `gc-devel` |
 | Arch / Manjaro | `gc` |
 | Alpine | `gc-dev` |
-| macOS | libSystem (built-in) + Homebrew `bdw-gc` |
-| Windows (MSYS2 / MinGW) | **not supported in v0.1** — Fibers API backend planned for v0.2 |
+| macOS (arm64 / x86_64) | Homebrew `bdw-gc`; fibers use the package's own context switch (v0.5.0), as Apple's libc has no working ucontext on arm64 |
+| Windows (MSYS2 / MinGW) | Win32 Fibers backend (v0.4.0) |
 
 ## Install
 

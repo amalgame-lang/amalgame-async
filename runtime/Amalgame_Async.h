@@ -151,6 +151,126 @@
   #define makecontext(c,fn,n)  amasync_makecontext((c),(fn),(n))
   #define swapcontext(f,t)     amasync_swapcontext((f),(t))
   #define setcontext(t)        amasync_setcontext(t)
+#elif (defined(__APPLE__) || defined(AMASYNC_ASM_CONTEXT)) && (defined(__aarch64__) || defined(__x86_64__))
+  /* macOS backend (v0.5.0): Apple's libc does not implement the
+   * ucontext routines on arm64 (they fail with ENOTSUP) and the
+   * header refuses to compile without _XOPEN_SOURCE, which would have
+   * to be defined before <stdlib.h>, i.e. before _runtime.h. So, as on
+   * Windows, ucontext_t + get/make/swap/setcontext are shimmed, here
+   * onto a small context switch that saves only the callee-saved
+   * registers, the stack pointer and the resume address. They are kept
+   * in the context struct itself (not on the stack), so the scheduler's
+   * main_ctx, a static, keeps them visible to the GC's root scan, like
+   * glibc's ucontext_t does. The scheduler below runs unchanged.
+   * AMASYNC_ASM_CONTEXT selects this backend on Linux too: CI uses it
+   * to run the whole suite on the same code on arm64 and x86_64. */
+  #include <fcntl.h>
+  #include <unistd.h>
+  #include <stdint.h>
+
+  typedef struct amasync_ucontext {
+      uint64_t regs[21];           /* see amasync_ctx_switch for the layout */
+      struct { void* ss_sp; size_t ss_size; int ss_flags; } uc_stack;
+      struct amasync_ucontext* uc_link;
+  } amasync_ucontext_t;
+  #define ucontext_t amasync_ucontext_t
+
+  /* amasync_ctx_switch(from, to): save the current callee-saved state
+   * into from->regs, load to->regs and continue where `to` left off. */
+  #if defined(__aarch64__)
+  /* regs: x19..x28 [0..9], x29 [10], x30 (resume address) [11],
+   * sp [12], d8..d15 [13..20]. */
+  __attribute__((naked, noinline, used))
+  static void amasync_ctx_switch(uint64_t* from, uint64_t* to) {
+      __asm__ volatile(
+          "stp x19, x20, [x0, #0]\n"
+          "stp x21, x22, [x0, #16]\n"
+          "stp x23, x24, [x0, #32]\n"
+          "stp x25, x26, [x0, #48]\n"
+          "stp x27, x28, [x0, #64]\n"
+          "stp x29, x30, [x0, #80]\n"
+          "mov x9, sp\n"
+          "str x9, [x0, #96]\n"
+          "stp d8, d9, [x0, #104]\n"
+          "stp d10, d11, [x0, #120]\n"
+          "stp d12, d13, [x0, #136]\n"
+          "stp d14, d15, [x0, #152]\n"
+          "ldp x19, x20, [x1, #0]\n"
+          "ldp x21, x22, [x1, #16]\n"
+          "ldp x23, x24, [x1, #32]\n"
+          "ldp x25, x26, [x1, #48]\n"
+          "ldp x27, x28, [x1, #64]\n"
+          "ldp x29, x30, [x1, #80]\n"
+          "ldr x9, [x1, #96]\n"
+          "mov sp, x9\n"
+          "ldp d8, d9, [x1, #104]\n"
+          "ldp d10, d11, [x1, #120]\n"
+          "ldp d12, d13, [x1, #136]\n"
+          "ldp d14, d15, [x1, #152]\n"
+          "ret\n");
+  }
+  #define AMASYNC_REG_PC 11
+  #define AMASYNC_REG_SP 12
+  #else
+  /* regs: rbx [0], rbp [1], r12..r15 [2..5], sp after return [6],
+   * resume address [7]. */
+  __attribute__((naked, noinline, used))
+  static void amasync_ctx_switch(uint64_t* from, uint64_t* to) {
+      __asm__ volatile(
+          "movq %rbx, 0(%rdi)\n"
+          "movq %rbp, 8(%rdi)\n"
+          "movq %r12, 16(%rdi)\n"
+          "movq %r13, 24(%rdi)\n"
+          "movq %r14, 32(%rdi)\n"
+          "movq %r15, 40(%rdi)\n"
+          "leaq 8(%rsp), %rax\n"
+          "movq %rax, 48(%rdi)\n"
+          "movq (%rsp), %rax\n"
+          "movq %rax, 56(%rdi)\n"
+          "movq 0(%rsi), %rbx\n"
+          "movq 8(%rsi), %rbp\n"
+          "movq 16(%rsi), %r12\n"
+          "movq 24(%rsi), %r13\n"
+          "movq 32(%rsi), %r14\n"
+          "movq 40(%rsi), %r15\n"
+          "movq 48(%rsi), %rsp\n"
+          "jmpq *56(%rsi)\n");
+  }
+  #define AMASYNC_REG_PC 7
+  #define AMASYNC_REG_SP 6
+  #endif
+
+  static inline int amasync_getcontext(ucontext_t* c) {
+      memset(c->regs, 0, sizeof c->regs);
+      return 0;
+  }
+  /* The entry function never returns: _amasync_fiber_entry ends with
+   * setcontext(&main_ctx). */
+  static inline void amasync_makecontext(ucontext_t* c, void (*fn)(void), int argc) {
+      (void) argc;
+      uintptr_t top = ((uintptr_t) c->uc_stack.ss_sp + c->uc_stack.ss_size) & ~(uintptr_t) 15;
+      memset(c->regs, 0, sizeof c->regs);
+  #if defined(__aarch64__)
+      c->regs[AMASYNC_REG_SP] = (uint64_t) top;          /* 16-byte aligned at entry */
+  #else
+      top -= 8;                                          /* fake return slot: entry */
+      *(uint64_t*) top = 0;                              /* sees rsp % 16 == 8, as  */
+      c->regs[AMASYNC_REG_SP] = (uint64_t) top;          /* after a call            */
+  #endif
+      c->regs[AMASYNC_REG_PC] = (uint64_t) (uintptr_t) fn;
+  }
+  static inline int amasync_swapcontext(ucontext_t* from, ucontext_t* to) {
+      amasync_ctx_switch(from->regs, to->regs);
+      return 0;
+  }
+  static inline void amasync_setcontext(ucontext_t* to) {
+      uint64_t scratch[21];
+      amasync_ctx_switch(scratch, to->regs);
+  }
+  #define getcontext(c)        amasync_getcontext(c)
+  #define makecontext(c,fn,n)  amasync_makecontext((c),(fn),(n))
+  #define swapcontext(f,t)     amasync_swapcontext((f),(t))
+  #define setcontext(t)        amasync_setcontext(t)
 #else
   #include <ucontext.h>
   #include <fcntl.h>
