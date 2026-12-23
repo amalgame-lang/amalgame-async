@@ -1,7 +1,7 @@
 # amalgame-async
 
 Cooperative concurrency for [Amalgame](https://github.com/amalgame-lang/Amalgame).
-**Fiber**, **Channel**, **Scheduler** + **I/O** (epoll on Linux) —
+**Fiber**, **Channel**, **Scheduler** + **I/O** (epoll on Linux, kqueue on macOS/BSD) —
 stackful coroutines on POSIX `ucontext`, single-threaded
 round-robin scheduler. Socket / pipe reads park the fiber instead
 of blocking the OS thread. Pairs with
@@ -111,7 +111,7 @@ public class Program {
 | `Async.SchedulerRun()` | `void` | Pump until ready + sleeping + waiting + fd-wait queues all empty |
 | `Async.SchedulerRunUntil(ms)` | `void` | Same, but stop after `ms` milliseconds |
 | `Async.SchedulerPending()` | `int` | Count of fibers still alive (ready + sleeping + waiting) |
-| **I/O — Linux only (v0.2.0)** | | |
+| **I/O — Linux (v0.2.0), macOS/BSD (v0.5.1)** | | |
 | `Async.WaitFdReadable(fd, timeout_ms)` | `bool` | Parks fiber until `fd` is readable. Negative timeout = wait forever. Returns `true` on ready, `false` on timeout/error. **Must be called from inside a fiber.** |
 | `Async.WaitFdWritable(fd, timeout_ms)` | `bool` | Same for writability |
 | `Async.MakeNonBlocking(fd)` | `bool` | Sets `O_NONBLOCK` via `fcntl` — mandatory companion to `WaitFd*` for the read/write loop pattern |
@@ -212,7 +212,7 @@ The next-version coordinated PR in `amalgame-net-http` will ship
 | Platform | I/O backend | Status |
 |---|---|---|
 | Linux | `epoll` | ✅ v0.2.0 |
-| BSD + macOS | `kqueue` | 🟡 planned v0.2.1 |
+| BSD + macOS | `kqueue` | ✅ v0.5.1 |
 | Windows | `IOCP` (after Fibers backend) | 🟡 planned v0.3 |
 
 On unsupported platforms the package still builds and the
@@ -334,7 +334,7 @@ any package that depends on it transitively (notably
 
 ## Deferred to v0.3+
 
-- **kqueue backend** (BSD + macOS) — v0.2.1
+- ~~**kqueue backend** (BSD + macOS)~~ — shipped in v0.5.1
 - **Per-fd multi-fiber wait lists** — today only one fiber can
   wait on a given fd at a time; a second `WaitFd*` on the same
   fd overwrites the first

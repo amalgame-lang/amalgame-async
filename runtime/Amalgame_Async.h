@@ -7,7 +7,7 @@
  *
  * Stackful coroutines built on POSIX ucontext (Linux + macOS +
  * *BSD). Single-threaded round-robin scheduler with an epoll
- * (Linux) integration so socket / pipe reads park the fiber
+ * (Linux; kqueue on macOS/BSD) integration so socket / pipe reads park the fiber
  * instead of blocking the OS thread. Composes with
  * amalgame-threading for CPU parallelism (one scheduler per OS
  * thread; M:N is a v0.4 concern).
@@ -36,7 +36,7 @@
  *   void             SchedulerRunUntil(i64 ms)
  *   i64              SchedulerPending()
  *
- *   ── I/O (v0.2, Linux only) ─────────────────────────
+ *   ── I/O (v0.2 Linux epoll; v0.5.1 macOS/BSD kqueue) ──
  *   code_bool        WaitFdReadable(i64 fd, i64 timeout_ms)
  *   code_bool        WaitFdWritable(i64 fd, i64 timeout_ms)
  *   code_bool        MakeNonBlocking(i64 fd)
@@ -280,6 +280,86 @@
 #ifdef __linux__
 # include <sys/epoll.h>
 # define AMASYNC_HAS_EPOLL 1
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) \
+   || defined(__NetBSD__) || defined(__DragonFly__)
+/* macOS / *BSD (v0.5.1): the few epoll calls the scheduler makes are
+ * emulated over kqueue, so WaitFd* and the scheduler loop share one
+ * code path with Linux. Only what this file uses is provided:
+ * EPOLLIN / EPOLLOUT with EPOLLONESHOT, ADD / MOD / DEL, and wait.
+ * Names are prefixed (amasync_kq_*) and mapped with macros; these
+ * systems have no <sys/epoll.h>, so nothing real is shadowed. */
+# include <sys/types.h>
+# include <sys/event.h>
+# include <sys/time.h>
+# include <fcntl.h>
+# include <unistd.h>
+# include <errno.h>
+# include <stdint.h>
+# define AMASYNC_HAS_EPOLL 1
+# define AMASYNC_KQ_IN       0x001u
+# define AMASYNC_KQ_OUT      0x004u
+# define AMASYNC_KQ_ONESHOT  (1u << 30)
+# define AMASYNC_KQ_CTL_ADD  1
+# define AMASYNC_KQ_CTL_DEL  2
+# define AMASYNC_KQ_CTL_MOD  3
+typedef union amasync_kq_data { void* ptr; int fd; uint32_t u32; uint64_t u64; } amasync_kq_data_t;
+struct amasync_kq_event { uint32_t events; amasync_kq_data_t data; };
+static inline int amasync_kq_create(int flags) {
+    (void) flags;
+    int kq = kqueue();
+    if (kq >= 0) fcntl(kq, F_SETFD, FD_CLOEXEC);
+    return kq;
+}
+static inline int amasync_kq_ctl(int kq, int op, int fd, struct amasync_kq_event* ev) {
+    struct kevent kev;
+    if (op == AMASYNC_KQ_CTL_DEL) {
+        /* The filter is not known here: drop both, ignore "not
+         * registered". One call per filter, so a missing first one
+         * cannot stop the second. */
+        EV_SET(&kev, (uintptr_t) fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        kevent(kq, &kev, 1, NULL, 0, NULL);
+        EV_SET(&kev, (uintptr_t) fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+        kevent(kq, &kev, 1, NULL, 0, NULL);
+        return 0;
+    }
+    if (!ev) { errno = EINVAL; return -1; }
+    short filter = (ev->events & AMASYNC_KQ_OUT) ? EVFILT_WRITE : EVFILT_READ;
+    unsigned short flags = EV_ADD | EV_ENABLE;
+    if (ev->events & AMASYNC_KQ_ONESHOT) flags |= EV_ONESHOT;
+    /* EV_ADD on an already-registered (fd, filter) updates it, so
+     * ADD never fails with EEXIST and MOD behaves the same. */
+    EV_SET(&kev, (uintptr_t) fd, filter, flags, 0, 0, ev->data.ptr);
+    return kevent(kq, &kev, 1, NULL, 0, NULL) < 0 ? -1 : 0;
+}
+static inline int amasync_kq_wait(int kq, struct amasync_kq_event* evs, int max, int timeout_ms) {
+    struct kevent kevs[16];
+    if (max > 16) max = 16;
+    struct timespec ts, *tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec  = (time_t) (timeout_ms / 1000);
+        ts.tv_nsec = (long)   ((timeout_ms % 1000) * 1000000L);
+        tsp = &ts;
+    }
+    int n = kevent(kq, NULL, 0, kevs, max, tsp);
+    for (int i = 0; i < n; i++) {
+        evs[i].events   = (kevs[i].filter == EVFILT_WRITE) ? AMASYNC_KQ_OUT : AMASYNC_KQ_IN;
+        evs[i].data.ptr = kevs[i].udata;
+    }
+    return n;
+}
+# define epoll_event    amasync_kq_event
+# define epoll_create1  amasync_kq_create
+# define epoll_ctl      amasync_kq_ctl
+# define epoll_wait     amasync_kq_wait
+# define EPOLLIN        AMASYNC_KQ_IN
+# define EPOLLOUT       AMASYNC_KQ_OUT
+# define EPOLLONESHOT   AMASYNC_KQ_ONESHOT
+# define EPOLL_CTL_ADD  AMASYNC_KQ_CTL_ADD
+# define EPOLL_CTL_DEL  AMASYNC_KQ_CTL_DEL
+# define EPOLL_CTL_MOD  AMASYNC_KQ_CTL_MOD
+# ifndef EPOLL_CLOEXEC
+#  define EPOLL_CLOEXEC 0
+# endif
 #else
 # define AMASYNC_HAS_EPOLL 0
 #endif

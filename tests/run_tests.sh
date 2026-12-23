@@ -274,3 +274,5 @@ echo ""
 echo "────────────────────────────────────────────"
 echo -e "  ${GREEN}PASS: $PASS${NC}  |  ${RED}FAIL: $FAIL${NC}  |  ${YELLOW}SKIP: $SKIP${NC}"
 echo "────────────────────────────────────────────"
+
+if [ "$FAIL" -ne 0 ]; then exit 1; fi
