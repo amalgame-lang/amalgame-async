@@ -151,7 +151,7 @@
   #define makecontext(c,fn,n)  amasync_makecontext((c),(fn),(n))
   #define swapcontext(f,t)     amasync_swapcontext((f),(t))
   #define setcontext(t)        amasync_setcontext(t)
-#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__x86_64__))
+#elif (defined(__APPLE__) || defined(AMASYNC_ASM_CONTEXT)) && (defined(__aarch64__) || defined(__x86_64__))
   /* macOS backend (v0.5.0): Apple's libc does not implement the
    * ucontext routines on arm64 (they fail with ENOTSUP) and the
    * header refuses to compile without _XOPEN_SOURCE, which would have
@@ -161,7 +161,9 @@
    * registers, the stack pointer and the resume address. They are kept
    * in the context struct itself (not on the stack), so the scheduler's
    * main_ctx, a static, keeps them visible to the GC's root scan, like
-   * glibc's ucontext_t does. The scheduler below runs unchanged. */
+   * glibc's ucontext_t does. The scheduler below runs unchanged.
+   * AMASYNC_ASM_CONTEXT selects this backend on Linux too: CI uses it
+   * to run the whole suite on the same code on arm64 and x86_64. */
   #include <fcntl.h>
   #include <unistd.h>
   #include <stdint.h>
