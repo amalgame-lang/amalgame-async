@@ -169,6 +169,7 @@ run_test "SelectReceive drains two producers"    "[PASS] SelectReceive drains tw
 run_test "SelectReceive reports closed-empty"    "[PASS] SelectReceive reports closed-empty channel"
 run_test "SelectTryReceive non-blocking poll"    "[PASS] SelectTryReceive non-blocking poll"
 run_test "FiberCancel unparks Select-parked"     "[PASS] FiberCancel unparks a Select-parked fiber"
+run_test "try/catch per fiber across parks"      "[PASS] try/catch across fiber parks stays per fiber"
 
 # v0.2.1 regression: scheduler globals must be SHARED across translation
 # units. Pre-v0.2.1 used `static` linkage on `_amasync_sched`, giving

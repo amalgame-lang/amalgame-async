@@ -579,5 +579,49 @@ public class Program {
         } else {
             Console.WriteLine("[FAIL] select cancel result=" + String_FromInt(selCancelled.Value))
         }
+
+        // ── F. v0.5.2: try/catch inside fibers that park ────────
+        // Fiber 1 enters try and parks; fiber 2 enters try and parks;
+        // fiber 1 wakes first and throws. Each catch must see its own
+        // fiber's throw.
+        let catchLog = new Counter(0)
+        let thrower1 = (_x: int) => {
+            try {
+                Async.FiberSleep(20)
+                throw "one"
+            } catch e {
+                catchLog.Value = catchLog.Value + 10
+            }
+            return 0
+        }
+        let thrower2 = (_x: int) => {
+            try {
+                Async.FiberSleep(60)
+                throw "two"
+            } catch e {
+                catchLog.Value = catchLog.Value + 100
+            }
+            return 0
+        }
+        let order = new Counter(0)
+        let tf1 = (_x: int) => {
+            let r: int = thrower1(0)
+            order.Value = order.Value * 10 + 1
+            return r
+        }
+        let tf2 = (_x: int) => {
+            let r: int = thrower2(0)
+            order.Value = order.Value * 10 + 2
+            return r
+        }
+        Async.FiberSpawn(tf1, 0)
+        Async.FiberSpawn(tf2, 0)
+        Async.SchedulerRun()
+        if (catchLog.Value == 110 && order.Value == 12) {
+            Console.WriteLine("[PASS] try/catch across fiber parks stays per fiber")
+        } else {
+            Console.WriteLine("[FAIL] try/catch across parks log=" + String_FromInt(catchLog.Value)
+                + " order=" + String_FromInt(order.Value))
+        }
     }
 }
