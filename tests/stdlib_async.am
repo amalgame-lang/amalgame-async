@@ -21,6 +21,19 @@ public class Counter {
 }
 
 public class Program {
+    // F (v0.5.2): enter a try, park, throw; the catch must be this
+    // fiber's own. `add` goes to log, `who` to order, once caught.
+    public static int ParkThenThrow(Counter log, Counter order, int who, int ms, int add) {
+        try {
+            Async.FiberSleep(ms)
+            throw "boom"
+        } catch e {
+            log.Value = log.Value + add
+            order.Value = order.Value * 10 + who
+        }
+        return 0
+    }
+
     public static void Main(string[] args) {
 
         // ── Spawn 3 fibers, each increments a shared counter ─
@@ -585,35 +598,9 @@ public class Program {
         // fiber 1 wakes first and throws. Each catch must see its own
         // fiber's throw.
         let catchLog = new Counter(0)
-        let thrower1 = (_x: int) => {
-            try {
-                Async.FiberSleep(20)
-                throw "one"
-            } catch e {
-                catchLog.Value = catchLog.Value + 10
-            }
-            return 0
-        }
-        let thrower2 = (_x: int) => {
-            try {
-                Async.FiberSleep(60)
-                throw "two"
-            } catch e {
-                catchLog.Value = catchLog.Value + 100
-            }
-            return 0
-        }
         let order = new Counter(0)
-        let tf1 = (_x: int) => {
-            let r: int = thrower1(0)
-            order.Value = order.Value * 10 + 1
-            return r
-        }
-        let tf2 = (_x: int) => {
-            let r: int = thrower2(0)
-            order.Value = order.Value * 10 + 2
-            return r
-        }
+        let tf1 = (_x: int) => Program.ParkThenThrow(catchLog, order, 1, 20, 10)
+        let tf2 = (_x: int) => Program.ParkThenThrow(catchLog, order, 2, 60, 100)
         Async.FiberSpawn(tf1, 0)
         Async.FiberSpawn(tf2, 0)
         Async.SchedulerRun()
