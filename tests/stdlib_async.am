@@ -21,6 +21,19 @@ public class Counter {
 }
 
 public class Program {
+    // F (v0.5.2): enter a try, park, throw; the catch must be this
+    // fiber's own. `add` goes to log, `who` to order, once caught.
+    public static int ParkThenThrow(Counter log, Counter order, int who, int ms, int add) {
+        try {
+            Async.FiberSleep(ms)
+            throw "boom"
+        } catch e {
+            log.Value = log.Value + add
+            order.Value = order.Value * 10 + who
+        }
+        return 0
+    }
+
     public static void Main(string[] args) {
 
         // ── Spawn 3 fibers, each increments a shared counter ─
@@ -578,6 +591,24 @@ public class Program {
             Console.WriteLine("[PASS] FiberCancel unparks a Select-parked fiber")
         } else {
             Console.WriteLine("[FAIL] select cancel result=" + String_FromInt(selCancelled.Value))
+        }
+
+        // ── F. v0.5.2: try/catch inside fibers that park ────────
+        // Fiber 1 enters try and parks; fiber 2 enters try and parks;
+        // fiber 1 wakes first and throws. Each catch must see its own
+        // fiber's throw.
+        let catchLog = new Counter(0)
+        let order = new Counter(0)
+        let tf1 = (_x: int) => Program.ParkThenThrow(catchLog, order, 1, 20, 10)
+        let tf2 = (_x: int) => Program.ParkThenThrow(catchLog, order, 2, 60, 100)
+        Async.FiberSpawn(tf1, 0)
+        Async.FiberSpawn(tf2, 0)
+        Async.SchedulerRun()
+        if (catchLog.Value == 110 && order.Value == 12) {
+            Console.WriteLine("[PASS] try/catch across fiber parks stays per fiber")
+        } else {
+            Console.WriteLine("[FAIL] try/catch across parks log=" + String_FromInt(catchLog.Value)
+                + " order=" + String_FromInt(order.Value))
         }
     }
 }

@@ -605,14 +605,54 @@ static inline AmalgameFiber* Amalgame_Async_FiberSpawn(AmalgameClosure* fn, i64 
     return f;
 }
 
+/* v0.5.2: the catch target of the innermost try/catch is global state
+ * of the amc runtime, not per fiber. A fiber keeps its own on its stack
+ * while it is parked (and the scheduler its own while a fiber runs), so
+ * a throw after a park lands in the catch of the fiber that throws, not
+ * in the catch of whichever fiber last entered a try block.
+ *  - amc with AM_EX_SHARED (amalgame-lang/amalgame#776): the handler is
+ *    *_am_ex_top, shared by the program and every package object; save
+ *    the pointer and that handler's target.
+ *  - older amc: one static _am_ex per compiled unit; save this unit's
+ *    target (enough when the try and the park are in the same unit). */
+typedef struct {
+    jmp_buf env;
+#ifdef AM_EX_SHARED
+    AmalgameException* ctx;
+    AmalgameException* top;
+#endif
+} _amasync_catch_t;
+
+static inline void _amasync_catch_save(_amasync_catch_t* c) {
+#ifdef AM_EX_SHARED
+    c->top = _am_ex_top;
+    c->ctx = _am_ex_cur();
+    memcpy(&c->env, &c->ctx->env, sizeof(jmp_buf));
+#else
+    memcpy(&c->env, &_am_ex.env, sizeof(jmp_buf));
+#endif
+}
+
+static inline void _amasync_catch_restore(_amasync_catch_t* c) {
+#ifdef AM_EX_SHARED
+    memcpy(&c->ctx->env, &c->env, sizeof(jmp_buf));
+    _am_ex_top = c->top;
+#else
+    memcpy(&_am_ex.env, &c->env, sizeof(jmp_buf));
+#endif
+}
+
 /* Yield from inside a fiber back to the scheduler. Caller has
  * already set the fiber's state and (re)queued it. */
 static inline void _amasync_yield_to_main(AmalgameFiber* f) {
+    _amasync_catch_t _amasync_my_catch;
+    _amasync_catch_save(&_amasync_my_catch);
     _amasync_use_main_stackbottom();
     swapcontext(&f->ctx, &_amasync_sched.main_ctx);
     /* Resumed here on next time-slice. Set fiber stackbottom
      * back so a GC triggered while we run sees this stack. */
     _amasync_use_fiber_stackbottom(f);
+    _amasync_catch_restore(&_amasync_my_catch);
 }
 
 static inline void Amalgame_Async_FiberYield(void) {
@@ -1308,7 +1348,11 @@ static inline void _amasync_scheduler_pump(i64 deadline_ms) {
         _amasync_use_fiber_stackbottom(f);
         _amasync_sched.current = f;
         f->state = AMASYNC_RUNNING;
+        /* v0.5.2: same for the scheduler's own try/catch target. */
+        _amasync_catch_t _amasync_main_catch;
+        _amasync_catch_save(&_amasync_main_catch);
         swapcontext(&_amasync_sched.main_ctx, &f->ctx);
+        _amasync_catch_restore(&_amasync_main_catch);
         _amasync_sched.current = NULL;
         /* Back in scheduler-loop — restore main stackbottom. */
         _amasync_use_main_stackbottom();
