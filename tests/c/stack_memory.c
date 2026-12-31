@@ -43,11 +43,13 @@ int main(void) {
     Amalgame_Async_SchedulerRun();
     int live = 0;
     for (_amasync_stack_hdr* h = _amasync_stacks.live; h; h = h->next) live++;
-    /* Old allocation: NF x 64 KiB = 62 MiB of heap while parked. */
+    /* Old allocation: over 64 KiB of heap per parked fiber (62 MiB for
+     * NF). Now the fiber struct stays: ~1 KiB, ~4.6 KiB on arm64 glibc
+     * whose ucontext_t reserves 4 KiB for the SIMD registers. */
     printf("woke=%d heap_parked_kib=%lu deep_ok=%d live=%d pooled=%d mapped=%lld\n", woke,
            (unsigned long) (heap_parked / 1024), deep_ok, live, _amasync_stacks.pool_n,
            (long long) _amasync_stacks.mapped);
-    return (woke == NF && heap_parked < 8u * 1024 * 1024 && deep_ok == 1 && live == 0
+    return (woke == NF && heap_parked / NF < 16u * 1024 && deep_ok == 1 && live == 0
             && _amasync_stacks.mapped <= AMASYNC_STACK_POOL) ? 0 : 1;
 #else
     printf("skip: no mapped stacks on this target\n");
