@@ -166,3 +166,35 @@ jobs:
           export PATH="$RUNNER_TEMP/ccwrap:$PATH"
           chmod +x ./tests/run_tests.sh
           ./tests/run_tests.sh "$AMC"
+
+  # v0.6.0: the glibc ucontext path on arm64 (no AMASYNC_ASM_CONTEXT):
+  # fiber stacks are mappings there too, and the saved stack pointer is
+  # read from uc_mcontext.sp, which only this job exercises.
+  test-linux-arm64:
+    name: ucontext on ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      AMC_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system deps (libgc)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libgc-dev
+
+      - name: Download amc v0.9.2
+        run: |
+          set -e
+          curl -sSL -o amc.tar.gz \
+            "https://github.com/amalgame-lang/Amalgame/releases/download/v0.9.2/amc-0.9.2-linux-arm64.tar.gz"
+          mkdir -p $RUNNER_TEMP/amc-install
+          tar -xzf amc.tar.gz -C $RUNNER_TEMP/amc-install --strip-components=1
+          echo "AMC=$RUNNER_TEMP/amc-install/bin/amc" >> $GITHUB_ENV
+          echo "AMC_RUNTIME=$RUNNER_TEMP/amc-install/share/amalgame/runtime" >> $GITHUB_ENV
+
+      - name: Run end-to-end tests
+        run: |
+          chmod +x ./tests/run_tests.sh
+          ./tests/run_tests.sh "$AMC"

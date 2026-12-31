@@ -142,12 +142,54 @@ construction).
 
 ## bdwgc safety
 
-Each fiber owns a `GC_MALLOC`'d stack block — libgc scans it
-as a regular GC object, so locals on a parked fiber's stack
-stay reachable. While a fiber is running, the scheduler
-updates the collector's stack bottom via `GC_set_stackbottom`
-so a collection triggered mid-fiber scans the right region.
-On yield, the main thread's original stack bottom is restored.
+While a fiber is running, the scheduler updates the collector's
+stack bottom via `GC_set_stackbottom` so a collection triggered
+mid-fiber scans the right region. On yield, the main thread's
+original stack bottom is restored.
+
+**Fiber stacks (v0.6.0).** On Linux (glibc, x86_64 and arm64) and
+macOS, a fiber stack is an anonymous mapping outside the GC heap:
+
+- 256 KiB of address space per fiber, of which only the pages the
+  fiber touches are resident (usually a few KiB);
+- a guard page under it, so a stack overflow stops with SIGSEGV
+  instead of overwriting memory;
+- the collector scans only the part of a parked fiber's stack in
+  use (from the stack pointer saved by the context switch), through
+  a GC "push other roots" callback chained to the previous one;
+- a finished fiber's stack goes back to a pool of 64 at once (on
+  Linux its pages are returned to the kernel);
+- while a fiber runs, the same callback pushes the part of the
+  scheduler's own stack in use. **Fix:** up to v0.5.x the collector
+  did not scan it then, so an object held only by a local of the code
+  that called `SchedulerRun` (typically `Main`) could be freed by a
+  collection triggered inside a fiber;
+- bdwgc spaces collections by how much memory it has to scan. Without
+  the 64 KiB stack blocks a server's live heap falls under 1 MiB and
+  collections ran 20 to 30 times as often, costing throughput, so the
+  package sets a floor of 4 MiB allocated between two collections
+  (bdwgc 8.2+, `GC_set_min_bytes_allocd`; skipped on older libgc).
+  `AMASYNC_GC_MIN_ALLOC=<bytes>` changes it, `0` leaves the
+  collector's setting alone.
+
+Measured on the amalgame-vs-go demo service (1 worker, 128
+connections, reads then list pages then writes): memory (PSS) 47 MiB
+→ 17 MiB after the three phases (4 worker processes: 76 → 32 MiB),
+30 → 7 MiB after reads, 70 → 16 MiB with 512 connections; throughput
+within 3 % of v0.5.2.
+
+Up to v0.5.x each stack was a 64 KiB GC block: cleared, hence fully
+resident, scanned whole at every collection, and adding 64 KiB of
+heap per open connection in a server. Elsewhere (Windows, 32-bit
+targets, other libcs), when a mapping cannot be made, or when the
+program is compiled with `-DAMASYNC_GC_STACKS`, a fiber gets a
+64 KiB GC block as before. `AmalgameFiber` and the scheduler struct
+are unchanged, so package objects compiled against an older copy of
+this header still work in the same program.
+
+A fiber that is parked forever (say on a channel nobody sends to)
+stays alive with what its stack references, as in Go; with GC-block
+stacks it could be collected when nothing else pointed at it.
 
 You don't need to think about any of this from AM code — just
 use `Async.FiberSpawn` and let the scheduler handle the
@@ -357,11 +399,15 @@ any package that depends on it transitively (notably
 ./tests/run_tests.sh /path/to/amc
 ```
 
-10 tests, all self-contained — 7 covering fiber/channel/scheduler
-basics, 3 covering I/O parking (`MakeNonBlocking`,
-`WaitFdReadable` byte-arrival, `WaitFdReadable` timeout). The I/O
-tests use an inline `@c {}` block to open a `pipe()` and exercise
-the epoll integration end-to-end.
+27 tests, all self-contained: fibers, channels, the scheduler, I/O
+parking (an inline `@c {}` block opens a `pipe()` to exercise the
+epoll / kqueue integration end to end), cancellation, timeouts,
+Select, try/catch across parks, and the C programs in `tests/c/`
+for the v0.6.0 fiber stacks (objects held only by parked stacks
+survive forced collections, 1 000 parked fibers keep the heap
+small, a deep stack works and an overflow stops on the guard page,
+old and new copies of the header in one program).
+`AMASYNC_CFLAGS` passes extra flags to those C builds.
 
 ## Licence
 

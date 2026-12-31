@@ -87,14 +87,14 @@
 # WaitFd* calls emit a `#warning` and return 0 — the package
 # still builds, but no I/O parking is available.
 #
-# bdwgc safety: each fiber owns a separately-allocated stack
-# (`GC_MALLOC_UNCOLLECTABLE` so the stack memory itself doesn't
-# get freed) and the scheduler calls `GC_set_stackbottom` /
-# `GC_get_stackbottom` at every switch so the collector scans the
-# CURRENTLY EXECUTING fiber's stack as a root. Parked fibers'
-# stacks are walked via `GC_add_roots` over the active stack range
-# only (the ucontext-saved `uc_stack` extent), so values held in
-# the suspended fiber's locals stay reachable.
+# bdwgc safety: the scheduler calls `GC_set_stackbottom` at every
+# switch so the collector scans the CURRENTLY EXECUTING fiber's
+# stack as a root. v0.6.0: on Linux (glibc, x86_64 / arm64) and
+# macOS a fiber stack is an anonymous mapping outside the GC heap
+# (256 KiB reserved, only touched pages resident, guard page);
+# parked fibers' stacks are pushed as roots from the saved stack
+# pointer to the top by a GC "push other roots" callback. Elsewhere
+# each stack is a 64 KiB GC block, as before (see README).
 #
 # Closure model: same as amalgame-threading — `Fiber.Spawn` takes
 # a 1-arg `AmalgameClosure` (`(arg: int) => int`). Locals are
@@ -120,7 +120,7 @@
 
 [package]
 name              = "amalgame-async"
-version           = "0.5.2"
+version           = "0.6.0"
 license           = "Apache-2.0"
 description       = "Cooperative concurrency for Amalgame — stackful coroutines, scheduler, channels. Single-threaded fiber pool on ucontext; composes with amalgame-threading for M:N parallelism."
 authors           = ["Bastien Mouget"]
