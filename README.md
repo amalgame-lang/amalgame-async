@@ -158,7 +158,25 @@ macOS, a fiber stack is an anonymous mapping outside the GC heap:
   use (from the stack pointer saved by the context switch), through
   a GC "push other roots" callback chained to the previous one;
 - a finished fiber's stack goes back to a pool of 64 at once (on
-  Linux its pages are returned to the kernel).
+  Linux its pages are returned to the kernel);
+- while a fiber runs, the same callback pushes the part of the
+  scheduler's own stack in use. **Fix:** up to v0.5.x the collector
+  did not scan it then, so an object held only by a local of the code
+  that called `SchedulerRun` (typically `Main`) could be freed by a
+  collection triggered inside a fiber;
+- bdwgc spaces collections by how much memory it has to scan. Without
+  the 64 KiB stack blocks a server's live heap falls under 1 MiB and
+  collections ran 20 to 30 times as often, costing throughput, so the
+  package sets a floor of 4 MiB allocated between two collections
+  (bdwgc 8.2+, `GC_set_min_bytes_allocd`; skipped on older libgc).
+  `AMASYNC_GC_MIN_ALLOC=<bytes>` changes it, `0` leaves the
+  collector's setting alone.
+
+Measured on the amalgame-vs-go demo service (1 worker, 128
+connections, reads then list pages then writes): memory (PSS) 47 MiB
+→ 17 MiB after the three phases (4 worker processes: 76 → 32 MiB),
+30 → 7 MiB after reads, 70 → 16 MiB with 512 connections; throughput
+within 3 % of v0.5.2.
 
 Up to v0.5.x each stack was a 64 KiB GC block: cleared, hence fully
 resident, scanned whole at every collection, and adding 64 KiB of

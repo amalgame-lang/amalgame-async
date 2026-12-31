@@ -553,9 +553,11 @@ static inline AmalgameFiber* _amasync_queue_pop(AmalgameFiber** head) {
  *     GC "push other roots" callback (chained to the previous one,
  *     which pushes the thread stacks);
  *   - while a fiber runs, the same callback also pushes the part of
- *     the scheduler's own stack that is in use (the thread's stack
- *     bottom is then the fiber's; tests/c/stack_roots.c loses the
- *     caller's objects without this push).
+ *     the scheduler's own stack that is in use. Up to v0.5.x the
+ *     collector did not scan it while a fiber ran (the thread's stack
+ *     bottom is then the fiber's): an object held only by a local of
+ *     the code that called SchedulerRun could be freed by a collection
+ *     triggered inside a fiber (tests/c/stack_roots.c).
  *
  * Nothing in AmalgameFiber or AmalgameAsyncScheduler changes: package
  * objects compiled against an older copy of this header keep working
@@ -678,11 +680,28 @@ static void _amasync_push_fiber_stacks(void) {
     }
 }
 
+/* bdwgc >= 8.2; weak so that older libgc still links (call skipped). */
+GC_API void GC_CALL GC_set_min_bytes_allocd(size_t) __attribute__((weak));
+GC_API size_t GC_CALL GC_get_min_bytes_allocd(void) __attribute__((weak));
+
 static inline void _amasync_stacks_hook(void) {
     if (_amasync_stacks.hooked) return;
     _amasync_stacks.prev_push = GC_get_push_other_roots();
     GC_set_push_other_roots(_amasync_push_fiber_stacks);
     _amasync_stacks.hooked = 1;
+    /* bdwgc spaces collections by the amount of memory it has to scan.
+     * The 64 KiB stack blocks used to be most of it; without them the
+     * live heap of a server drops to well under 1 MiB and collections
+     * run 20-30 times as often, which costs throughput. A floor on the
+     * bytes allocated between two collections keeps the old cadence
+     * for a little heap. AMASYNC_GC_MIN_ALLOC (bytes, 0 = leave the
+     * collector's setting alone) overrides the default. */
+    if (GC_set_min_bytes_allocd && GC_get_min_bytes_allocd) {
+        size_t floor = (size_t) 4 << 20;
+        const char* e = getenv("AMASYNC_GC_MIN_ALLOC");
+        if (e && *e) floor = (size_t) strtoull(e, NULL, 10);
+        if (floor && GC_get_min_bytes_allocd() < floor) GC_set_min_bytes_allocd(floor);
+    }
 }
 
 static inline _amasync_stack_hdr* _amasync_stack_map(void) {

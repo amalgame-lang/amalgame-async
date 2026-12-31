@@ -18,8 +18,11 @@ static Node* make_list(long id, int n) {
 }
 static long expect_sum(long id, int n) { return id * 1000 * n + (long) n * (n - 1) / 2; }
 static long walk(Node* h) { long s = 0; for (; h; h = h->next) s += h->v; return s; }
-static void churn(void) {
-    for (int i = 0; i < 4000; i++) { char* p = (char*) GC_MALLOC(48); memset(p, 0xAB, 48); }
+static void churn(void) {   /* reuses freed Node-sized and larger blocks */
+    for (int i = 0; i < 4000; i++) {
+        char* p = (char*) GC_MALLOC(sizeof(Node)); memset(p, 0xAB, sizeof(Node));
+        char* q = (char*) GC_MALLOC(48); memset(q, 0xAB, 48);
+    }
 }
 
 #define NF 300
@@ -32,7 +35,7 @@ static void* fiber_fn(void* env, void* arg) {
     Node* volatile list = make_list(id, NN);
     for (int r = 0; r < 6; r++) {
         if (id % 3 == 0) Amalgame_Async_FiberSleep(1); else Amalgame_Async_FiberYield();
-        if (id % 25 == 0) GC_gcollect();
+        if (id % 5 == 0) GC_gcollect();   /* ~360 forced collections */
         churn();
         if (walk(list) != expect_sum(id, NN)) bad++;
     }
