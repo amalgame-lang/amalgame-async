@@ -271,6 +271,43 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# ── Fiber stacks outside the GC heap (v0.6.0) ─────────────────────
+# C programs in tests/c: exit 0 = pass, 77 = no mapped stacks on this
+# target (skip). AMASYNC_CFLAGS adds flags (CI: -DAMASYNC_ASM_CONTEXT).
+echo -e "\n── Fiber stacks outside the GC heap (v0.6.0) ──"
+c_result() { # name rc output
+    if [ "$2" -eq 0 ]; then echo -e "${GREEN}PASS${NC} ($3)"; PASS=$((PASS + 1))
+    elif [ "$2" -eq 77 ]; then echo -e "${YELLOW}SKIP${NC} ($3)"; SKIP=$((SKIP + 1))
+    else echo -e "${RED}FAIL${NC} (exit $2: $3)"; FAIL=$((FAIL + 1)); fi
+}
+c_test() { # label file
+    printf "  %-46s" "$1"
+    if ! gcc -O2 -w ${AMASYNC_CFLAGS:-} -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" "$SCRIPT_DIR/c/$2.c" \
+            -lgc -lpthread -o "$BUILD_DIR/$2" 2>"$BUILD_DIR/$2.log"; then
+        echo -e "${RED}FAIL${NC} (build)"; head -5 "$BUILD_DIR/$2.log" | sed 's/^/    /'
+        FAIL=$((FAIL + 1)); return
+    fi
+    local out rc
+    out=$("$BUILD_DIR/$2" 2>&1); rc=$?
+    c_result "$1" "$rc" "$(echo "$out" | tail -1)"
+}
+c_test "parked stacks stay GC roots"             stack_roots
+c_test "parked fibers keep the heap small"       stack_memory
+c_test "stack overflow stops on the guard page"  stack_guard
+printf "  %-46s" "old + new header in one program"
+if gcc -O2 -w ${AMASYNC_CFLAGS:-} -DAMASYNC_GC_STACKS -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" \
+        -c "$SCRIPT_DIR/c/mixed_old.c" -o "$BUILD_DIR/mixed_old.o" 2>"$BUILD_DIR/mixed.log" \
+   && gcc -O2 -w ${AMASYNC_CFLAGS:-} -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" \
+        -c "$SCRIPT_DIR/c/mixed_new.c" -o "$BUILD_DIR/mixed_new.o" 2>>"$BUILD_DIR/mixed.log" \
+   && gcc "$BUILD_DIR/mixed_new.o" "$BUILD_DIR/mixed_old.o" -lgc -lpthread \
+        -o "$BUILD_DIR/mixed" 2>>"$BUILD_DIR/mixed.log"; then
+    MIX_OUT=$("$BUILD_DIR/mixed" 2>&1); MIX_RC=$?
+    c_result "mixed" "$MIX_RC" "$MIX_OUT"
+else
+    echo -e "${RED}FAIL${NC} (build)"; head -5 "$BUILD_DIR/mixed.log" | sed 's/^/    /'
+    FAIL=$((FAIL + 1))
+fi
+
 echo ""
 echo "────────────────────────────────────────────"
 echo -e "  ${GREEN}PASS: $PASS${NC}  |  ${RED}FAIL: $FAIL${NC}  |  ${YELLOW}SKIP: $SKIP${NC}"

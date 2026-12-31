@@ -57,10 +57,11 @@
  *      `MakeNonBlocking(fd)` + a loop of `WaitFd*` + `read/write`
  *      with EAGAIN handling.
  *
- * GC integration: each fiber owns a GC_memalign'd stack block.
- * That keeps parked fibers' locals scannable (the stack memory
- * is itself a GC object, scanned conservatively by libgc as part
- * of marking the fiber struct's children). When the running
+ * GC integration: parked fibers' locals stay scannable. v0.6.0: on
+ * Linux (glibc) and macOS the stack is a mapping outside the GC heap
+ * whose used part a GC callback pushes as a root (see "Fiber stacks
+ * outside the GC heap" below); elsewhere it is a 64 KiB GC block,
+ * scanned as part of the fiber struct's children. When the running
  * fiber is on its own stack, the scheduler updates the
  * collector's stack bottom via GC_set_stackbottom so a
  * collection triggered mid-fiber finds the right roots. On
@@ -383,7 +384,7 @@ typedef enum {
 
 typedef struct AmalgameFiber {
     ucontext_t            ctx;
-    void*                 stack;        /* GC_memalign'd block */
+    void*                 stack;        /* mapping (v0.6.0) or GC block */
     size_t                stack_size;
     AmalgameClosure*      fn;
     void*                 arg;
@@ -531,6 +532,258 @@ static inline AmalgameFiber* _amasync_queue_pop(AmalgameFiber** head) {
     return f;
 }
 
+/* ═══════════════════════════════════════════════════════
+ *  Fiber stacks outside the GC heap (v0.6.0)
+ * ═══════════════════════════════════════════════════════
+ *
+ * Up to v0.5.x every fiber stack was a 64 KiB GC_MALLOC block. That
+ * block is cleared on allocation, so all of it is resident at once,
+ * and it is a heap object, so every collection scans all 64 KiB of it
+ * and the heap grows by 64 KiB per open connection (about 72 KiB of
+ * live heap per connection was measured in a server). Go starts a
+ * goroutine with 8 KiB.
+ *
+ * On the targets below a stack is now an anonymous mapping instead:
+ *   - 256 KiB of address space, of which only the pages a fiber
+ *     touches are resident (usually a few KiB);
+ *   - a PROT_NONE guard page under it: an overflow is a clean SIGSEGV
+ *     instead of silently overwriting the heap;
+ *   - the collector scans only the used part, from the stack pointer
+ *     swapcontext saved in the fiber's context to the top, through a
+ *     GC "push other roots" callback (chained to the previous one,
+ *     which pushes the thread stacks);
+ *   - while a fiber runs, the same callback also pushes the part of
+ *     the scheduler's own stack that is in use (the thread's stack
+ *     bottom is then the fiber's; tests/c/stack_roots.c loses the
+ *     caller's objects without this push).
+ *
+ * Nothing in AmalgameFiber or AmalgameAsyncScheduler changes: package
+ * objects compiled against an older copy of this header keep working
+ * next to this one. The bookkeeping lives in a header at the top of
+ * each mapping and in the new weak global _amasync_stacks. A finished
+ * fiber's stack goes back to a small pool at once (Linux: its pages
+ * are returned to the kernel with MADV_DONTNEED); if an older
+ * scheduler ran the fiber, a GC finalizer on the fiber returns it.
+ * If a mapping cannot be made the fiber gets a 64 KiB GC block, as
+ * before. Elsewhere (Windows, 32-bit, other libcs) nothing changes.
+ * -DAMASYNC_GC_STACKS restores the old allocation everywhere. */
+#include <stdint.h>
+#if !defined(_WIN32)
+# include <sys/mman.h>
+#endif
+#if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+# define MAP_ANONYMOUS MAP_ANON
+#endif
+#if !defined(_WIN32) && !defined(AMASYNC_GC_STACKS) && defined(MAP_ANONYMOUS) \
+    && UINTPTR_MAX > 0xffffffffu \
+    && ( ((defined(__APPLE__) || defined(AMASYNC_ASM_CONTEXT)) && (defined(__aarch64__) || defined(__x86_64__))) \
+      || (defined(__linux__) && defined(__GLIBC__) && (defined(__x86_64__) || defined(__aarch64__))) )
+# define AMASYNC_MMAP_STACKS 1
+#else
+# define AMASYNC_MMAP_STACKS 0
+#endif
+
+#if AMASYNC_MMAP_STACKS
+# if defined(__has_include)
+#  if __has_include(<gc/gc_mark.h>)
+#   include <gc/gc_mark.h>
+#  elif __has_include(<gc_mark.h>)
+#   include <gc_mark.h>
+#  endif
+# endif
+# ifndef GC_MARK_H
+/* gc_mark.h not found: the three entry points used here, as bdwgc
+ * declares them (stable since 7.4). */
+typedef void (*GC_push_other_roots_proc)(void);
+GC_API void GC_CALL GC_push_all(void*, void*);
+GC_API void GC_CALL GC_set_push_other_roots(GC_push_other_roots_proc);
+GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void);
+# endif
+
+# define AMASYNC_STACK_SIZE   (256 * 1024)  /* address space per fiber */
+# define AMASYNC_STACK_POOL   64            /* finished stacks kept for reuse */
+# define AMASYNC_STACK_MAGIC  0x414d535441434bULL
+
+/* At the top of each mapping, above the usable stack. */
+typedef struct _amasync_stack_hdr {
+    uint64_t                    magic;
+    void*                       map_base;   /* guard page included */
+    size_t                      map_size;
+    size_t                      page;
+    char*                       lo;         /* usable stack: [lo, top) */
+    char*                       top;
+    GC_word                     fiber;      /* GC_HIDE_POINTER(fiber), 0 when free */
+    volatile int                orphan;     /* set by the finalizer */
+    struct _amasync_stack_hdr*  next;       /* live list */
+    struct _amasync_stack_hdr*  prev;
+} _amasync_stack_hdr;
+
+typedef struct _amasync_stacks_t {
+    _amasync_stack_hdr*      live;          /* stacks of fibers not yet released */
+    _amasync_stack_hdr*      pool[AMASYNC_STACK_POOL];
+    int                      pool_n;
+    int                      hooked;        /* GC callback installed */
+    GC_push_other_roots_proc prev_push;
+    volatile int             orphans;       /* finalized, not yet released */
+    i64                      mapped;        /* mappings alive (stats) */
+} _amasync_stacks_t;
+
+/* One instance for the whole program, as _amasync_sched. */
+__attribute__((weak)) _amasync_stacks_t _amasync_stacks;
+
+/* Stack pointer saved by swapcontext / the asm context switch. */
+static inline uintptr_t _amasync_ctx_sp(ucontext_t* c) {
+# if defined(__APPLE__) || defined(AMASYNC_ASM_CONTEXT)
+    return (uintptr_t) c->regs[AMASYNC_REG_SP];
+# elif defined(__x86_64__)
+#  ifdef REG_RSP
+    return (uintptr_t) c->uc_mcontext.gregs[REG_RSP];
+#  else
+    return (uintptr_t) c->uc_mcontext.gregs[15];   /* glibc REG_RSP */
+#  endif
+# else
+    return (uintptr_t) c->uc_mcontext.sp;          /* glibc aarch64 */
+# endif
+}
+
+static inline void _amasync_push_range(uintptr_t sp, uintptr_t lo, uintptr_t hi) {
+    /* sp 0: context not made yet, nothing on the stack. A saved sp
+     * outside the stack (never expected) scans all of it. */
+    if (!sp) return;
+    if (sp < lo || sp > hi) sp = lo;
+    sp &= ~(uintptr_t) (sizeof(void*) - 1);
+    if (sp < hi) GC_push_all((void*) sp, (void*) hi);
+}
+
+/* GC callback: runs during marking, world stopped. */
+static void _amasync_push_fiber_stacks(void) {
+    if (_amasync_stacks.prev_push) _amasync_stacks.prev_push();
+    AmalgameFiber* running = _amasync_sched.current;
+    for (_amasync_stack_hdr* h = _amasync_stacks.live; h; h = h->next) {
+        if (h->orphan || !h->fiber) continue;      /* fiber already finalized */
+        AmalgameFiber* f = (AmalgameFiber*) GC_REVEAL_POINTER(h->fiber);
+        /* The running fiber's stack is the thread's stack right now;
+         * a finished one holds no frames. */
+        if (f == running || f->state == AMASYNC_DEAD) continue;
+        _amasync_push_range(_amasync_ctx_sp(&f->ctx), (uintptr_t) h->lo, (uintptr_t) h->top);
+    }
+    /* While a fiber runs, the thread's stack bottom is the fiber's:
+     * push the scheduler's frames and the caller of SchedulerRun
+     * from main_ctx, so they stay roots. */
+    if (running && _amasync_sched.main_sb_captured && _amasync_sched.main_sb.mem_base) {
+        uintptr_t sp = _amasync_ctx_sp(&_amasync_sched.main_ctx);
+        uintptr_t hi = (uintptr_t) _amasync_sched.main_sb.mem_base;
+        if (sp && sp < hi && hi - sp < ((uintptr_t) 1 << 30))
+            GC_push_all((void*) (sp & ~(uintptr_t) (sizeof(void*) - 1)), (void*) hi);
+    }
+}
+
+static inline void _amasync_stacks_hook(void) {
+    if (_amasync_stacks.hooked) return;
+    _amasync_stacks.prev_push = GC_get_push_other_roots();
+    GC_set_push_other_roots(_amasync_push_fiber_stacks);
+    _amasync_stacks.hooked = 1;
+}
+
+static inline _amasync_stack_hdr* _amasync_stack_map(void) {
+    long pg = sysconf(_SC_PAGESIZE);
+    size_t page = pg > 0 ? (size_t) pg : 4096;
+    size_t usable = ((size_t) AMASYNC_STACK_SIZE + page - 1) & ~(page - 1);
+    size_t map_size = page + usable;
+    void* m = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return NULL;
+    if (mprotect(m, page, PROT_NONE) != 0) { munmap(m, map_size); return NULL; }
+    uintptr_t top = ((uintptr_t) m + map_size - sizeof(_amasync_stack_hdr)) & ~(uintptr_t) 63;
+    _amasync_stack_hdr* h = (_amasync_stack_hdr*) top;
+    h->magic = AMASYNC_STACK_MAGIC;
+    h->map_base = m;
+    h->map_size = map_size;
+    h->page = page;
+    h->lo = (char*) m + page;
+    h->top = (char*) top;
+    _amasync_stacks.mapped++;
+    return h;
+}
+
+/* Unlink from the live list and keep for reuse (or unmap). The
+ * forward chain stays valid at every step: the GC callback may run
+ * on another thread while this thread is stopped mid-way. */
+static inline void _amasync_stack_release(_amasync_stack_hdr* h) {
+    if (h->prev) h->prev->next = h->next;
+    else if (_amasync_stacks.live == h) _amasync_stacks.live = h->next;
+    if (h->next) h->next->prev = h->prev;
+    h->next = h->prev = NULL;
+    h->fiber = 0;
+    if (h->orphan) { h->orphan = 0; __atomic_fetch_sub(&_amasync_stacks.orphans, 1, __ATOMIC_RELAXED); }
+    __asm__ __volatile__("" ::: "memory");
+    if (_amasync_stacks.pool_n < AMASYNC_STACK_POOL) {
+# if defined(__linux__) && defined(MADV_DONTNEED)
+        /* Give the touched pages back; keep the page holding h. */
+        uintptr_t keep = (uintptr_t) h & ~(uintptr_t) (h->page - 1);
+        if (keep > (uintptr_t) h->lo)
+            madvise(h->lo, keep - (uintptr_t) h->lo, MADV_DONTNEED);
+# endif
+        _amasync_stacks.pool[_amasync_stacks.pool_n++] = h;
+    } else {
+        _amasync_stacks.mapped--;
+        munmap(h->map_base, h->map_size);
+    }
+}
+
+/* Release the stacks of fibers finalized by the GC (fibers an older
+ * scheduler ran to completion, or fibers dropped while parked). The
+ * finalizer only flags them: it may run on any thread. */
+static inline void _amasync_reap_orphans(void) {
+    if (!_amasync_stacks.orphans) return;
+    _amasync_stack_hdr* h = _amasync_stacks.live;
+    while (h) {
+        _amasync_stack_hdr* n = h->next;
+        if (h->orphan) _amasync_stack_release(h);
+        h = n;
+    }
+}
+
+static void _amasync_fiber_finalizer(void* obj, void* cd) {
+    _amasync_stack_hdr* h = (_amasync_stack_hdr*) cd;
+    if (h->fiber == GC_HIDE_POINTER(obj) && !h->orphan) {
+        h->orphan = 1;
+        __atomic_fetch_add(&_amasync_stacks.orphans, 1, __ATOMIC_RELAXED);
+    }
+}
+
+/* A stack for a new fiber: fills f->stack / f->stack_size. 1 if the
+ * stack is a mapping, 0 if the mapping failed (caller falls back). */
+static inline int _amasync_stack_attach(AmalgameFiber* f) {
+    _amasync_stacks_hook();
+    _amasync_reap_orphans();
+    _amasync_stack_hdr* h = _amasync_stacks.pool_n > 0
+        ? _amasync_stacks.pool[--_amasync_stacks.pool_n] : _amasync_stack_map();
+    if (!h) return 0;
+    h->fiber = GC_HIDE_POINTER(f);
+    h->orphan = 0;
+    h->prev = NULL;
+    h->next = _amasync_stacks.live;
+    if (h->next) h->next->prev = h;
+    __asm__ __volatile__("" ::: "memory");
+    _amasync_stacks.live = h;
+    f->stack = h->lo;
+    f->stack_size = (size_t) (h->top - h->lo);
+    GC_register_finalizer_no_order(f, _amasync_fiber_finalizer, h, NULL, NULL);
+    return 1;
+}
+
+/* The scheduler saw f finish: give its stack back now. Stacks that
+ * are GC blocks (fallback, or a fiber spawned by older code) are left
+ * to the collector, as before. */
+static inline void _amasync_stack_detach(AmalgameFiber* f) {
+    if (!f->stack || GC_base(f->stack)) return;
+    _amasync_stack_hdr* h = (_amasync_stack_hdr*) ((char*) f->stack + f->stack_size);
+    if (h->magic != AMASYNC_STACK_MAGIC || h->fiber != GC_HIDE_POINTER(f)) return;
+    GC_register_finalizer_no_order(f, NULL, NULL, NULL, NULL);
+    _amasync_stack_release(h);
+}
+#endif /* AMASYNC_MMAP_STACKS */
+
 /* GC stackbottom shuffling. `GC_set_stackbottom(NULL, sb)` updates
  * the calling thread's registered stack bottom — used to redirect
  * the conservative scan to the active fiber's stack while it runs,
@@ -573,6 +826,11 @@ static void _amasync_fiber_entry(void) {
 
 static inline AmalgameFiber* Amalgame_Async_FiberSpawn(AmalgameClosure* fn, i64 arg) {
     AmalgameFiber* f = (AmalgameFiber*) GC_MALLOC(sizeof(AmalgameFiber));
+#if AMASYNC_MMAP_STACKS
+    /* v0.6.0: a mapping outside the GC heap (see above). */
+    if (!_amasync_stack_attach(f))
+#endif
+    {
     f->stack_size = 64 * 1024;
     /* GC_MALLOC returns a pointer-scanned block so locals on
      * the fiber stack stay reachable through this single GC
@@ -580,6 +838,7 @@ static inline AmalgameFiber* Amalgame_Async_FiberSpawn(AmalgameClosure* fn, i64 
      * makecontext aligns the stack pointer to 16 bytes
      * internally on SysV-ABI targets. */
     f->stack = GC_MALLOC(f->stack_size);
+    }
     f->fn = fn;
     f->arg = (void*) (intptr_t) arg;
     f->id = ++_amasync_sched.next_id;
@@ -1360,6 +1619,9 @@ static inline void _amasync_scheduler_pump(i64 deadline_ms) {
         if (f->state == AMASYNC_DEAD) {
             /* Drop the closure + stack refs so libgc can collect
              * them once no external pointer survives. */
+#if AMASYNC_MMAP_STACKS
+            _amasync_stack_detach(f);  /* v0.6.0: mapped stack back to the pool */
+#endif
             f->fn = NULL;
             f->stack = NULL;
         }
