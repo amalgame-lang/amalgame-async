@@ -697,7 +697,7 @@ static inline void _amasync_stacks_hook(void) {
      * for a little heap. AMASYNC_GC_MIN_ALLOC (bytes, 0 = leave the
      * collector's setting alone) overrides the default. */
     if (GC_set_min_bytes_allocd && GC_get_min_bytes_allocd) {
-        size_t floor = (size_t) 4 << 20;
+        size_t floor = (size_t) 2 << 20;  /* v0.6.1: was 4 MiB in v0.6.0 */
         const char* e = getenv("AMASYNC_GC_MIN_ALLOC");
         if (e && *e) floor = (size_t) strtoull(e, NULL, 10);
         if (floor && GC_get_min_bytes_allocd() < floor) GC_set_min_bytes_allocd(floor);
