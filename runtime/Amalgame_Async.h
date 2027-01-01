@@ -683,6 +683,8 @@ static void _amasync_push_fiber_stacks(void) {
 /* bdwgc >= 8.2; weak so that older libgc still links (call skipped). */
 GC_API void GC_CALL GC_set_min_bytes_allocd(size_t) __attribute__((weak));
 GC_API size_t GC_CALL GC_get_min_bytes_allocd(void) __attribute__((weak));
+GC_API void GC_CALL GC_set_free_space_divisor(GC_word) __attribute__((weak));
+GC_API GC_word GC_CALL GC_get_free_space_divisor(void) __attribute__((weak));
 
 static inline void _amasync_stacks_hook(void) {
     if (_amasync_stacks.hooked) return;
@@ -701,6 +703,26 @@ static inline void _amasync_stacks_hook(void) {
         const char* e = getenv("AMASYNC_GC_MIN_ALLOC");
         if (e && *e) floor = (size_t) strtoull(e, NULL, 10);
         if (floor && GC_get_min_bytes_allocd() < floor) GC_set_min_bytes_allocd(floor);
+    }
+    /* v0.6.2: the floor lets a server's heap grow to several times its
+     * live data (measured: 8.7 MiB of heap for under 1 MiB live while
+     * serving JSON list pages). A free space divisor of 6 instead of
+     * libgc's default 3 makes the collector collect rather than grow
+     * the heap sooner; the floor still sets the cadence, so the number
+     * of collections and the throughput do not change. Left alone when
+     * GC_FREE_SPACE_DIVISOR is set (libgc reads it at startup) or when
+     * the program already chose a larger value.
+     * AMASYNC_GC_FREE_SPACE_DIVISOR overrides the default, 0 = leave
+     * the collector's setting alone. */
+    if (GC_set_free_space_divisor && GC_get_free_space_divisor) {
+        const char* g = getenv("GC_FREE_SPACE_DIVISOR");
+        if (!(g && *g)) {
+            unsigned long div = 6;
+            const char* e = getenv("AMASYNC_GC_FREE_SPACE_DIVISOR");
+            if (e && *e) div = strtoul(e, NULL, 10);
+            if (div && GC_get_free_space_divisor() < (GC_word) div)
+                GC_set_free_space_divisor((GC_word) div);
+        }
     }
 }
 

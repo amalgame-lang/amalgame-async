@@ -174,10 +174,22 @@ macOS, a fiber stack is an anonymous mapping outside the GC heap:
   vs 32 MiB). The figures below are with 2 MiB.
   `AMASYNC_GC_MIN_ALLOC=<bytes>` changes it, `0` leaves the
   collector's setting alone.
+- with that floor, a server's heap could grow to several times its
+  live data (8.7 MiB of heap for under 1 MiB live while serving JSON
+  list pages), so since v0.6.2 the package also sets libgc's free
+  space divisor to 6 instead of 3: the collector collects rather than
+  grows the heap sooner, while the floor keeps the same cadence of
+  collections. On the demo service, memory (PSS) after the three
+  phases goes from 17 to 12.5 MiB with 1 worker and from 32 to 27.5
+  MiB with 4, with no measurable change in throughput (medians within
+  1 %, alternating runs). Left alone when `GC_FREE_SPACE_DIVISOR` is
+  set or the program chose a larger value;
+  `AMASYNC_GC_FREE_SPACE_DIVISOR=<n>` changes it, `0` leaves the
+  collector's setting alone.
 
-Measured on the amalgame-vs-go demo service (1 worker, 128
-connections, reads then list pages then writes): memory (PSS) 47 MiB
-→ 17 MiB after the three phases (4 worker processes: 76 → 32 MiB),
+v0.6.1 against v0.5.2, measured on the amalgame-vs-go demo service
+(1 worker, 128 connections, reads then list pages then writes):
+memory (PSS) 47 MiB → 17 MiB after the three phases (4 worker processes: 76 → 32 MiB),
 30 → 7 MiB after reads, 70 → 16 MiB with 512 connections; throughput
 within 3 % of v0.5.2.
 
@@ -402,14 +414,15 @@ any package that depends on it transitively (notably
 ./tests/run_tests.sh /path/to/amc
 ```
 
-27 tests, all self-contained: fibers, channels, the scheduler, I/O
+28 tests, all self-contained: fibers, channels, the scheduler, I/O
 parking (an inline `@c {}` block opens a `pipe()` to exercise the
 epoll / kqueue integration end to end), cancellation, timeouts,
 Select, try/catch across parks, and the C programs in `tests/c/`
 for the v0.6.0 fiber stacks (objects held only by parked stacks
 survive forced collections, 1 000 parked fibers keep the heap
 small, a deep stack works and an overflow stops on the guard page,
-old and new copies of the header in one program).
+old and new copies of the header in one program, the GC settings
+for servers and their environment overrides).
 `AMASYNC_CFLAGS` passes extra flags to those C builds.
 
 ## Licence
