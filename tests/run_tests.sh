@@ -294,6 +294,7 @@ c_test() { # label file
 c_test "parked stacks stay GC roots"             stack_roots
 c_test "parked fibers keep the heap small"       stack_memory
 c_test "stack overflow stops on the guard page"  stack_guard
+c_test "GC settings for servers (v0.6.2)"       gc_tuning
 printf "  %-46s" "old + new header in one program"
 if gcc -O2 -w ${AMASYNC_CFLAGS:-} -DAMASYNC_GC_STACKS -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" \
         -c "$SCRIPT_DIR/c/mixed_old.c" -o "$BUILD_DIR/mixed_old.o" 2>"$BUILD_DIR/mixed.log" \
