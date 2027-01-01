@@ -167,8 +167,11 @@ macOS, a fiber stack is an anonymous mapping outside the GC heap:
 - bdwgc spaces collections by how much memory it has to scan. Without
   the 64 KiB stack blocks a server's live heap falls under 1 MiB and
   collections ran 20 to 30 times as often, costing throughput, so the
-  package sets a floor of 4 MiB allocated between two collections
+  package sets a floor of 2 MiB allocated between two collections
   (bdwgc 8.2+, `GC_set_min_bytes_allocd`; skipped on older libgc).
+  v0.6.0 used 4 MiB: the floor applies in every process, and with 4
+  worker processes 4 MiB kept about 18 MiB more than 2 MiB (PSS 50
+  vs 32 MiB). The figures below are with 2 MiB.
   `AMASYNC_GC_MIN_ALLOC=<bytes>` changes it, `0` leaves the
   collector's setting alone.
 
